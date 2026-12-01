@@ -371,3 +371,16 @@ class ItemGasto(models.Model):
 
 
 
+class Perfil(models.Model):
+    usuario = models.OneToOneField(User, on_delete=models.CASCADE, related_name='perfil')
+    nombre_empresa = models.CharField(max_length=200, blank=True, verbose_name='Nombre de la Empresa')
+    cuit_empresa = models.CharField(max_length=20, blank=True, verbose_name='CUIT/CUIL')
+    telefono_empresa = models.CharField(max_length=50, blank=True, verbose_name='Teléfono')
+    email_empresa = models.EmailField(blank=True, verbose_name='Email')
+    direccion_empresa = models.CharField(max_length=300, blank=True, verbose_name='Dirección')
+    sitio_web = models.CharField(max_length=200, blank=True, verbose_name='Sitio Web')
+    condicion_iva = models.CharField(max_length=100, blank=True, verbose_name='Condición frente al IVA', help_text='Ej: Responsable Inscripto, Monotributista')
+    logo = models.ImageField(upload_to='logos/', null=True, blank=True, verbose_name='Logo de la Empresa')
+    
+    def __str__(self):
+        return self.nombre_empresa or self.usuario.username

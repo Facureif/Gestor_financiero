@@ -1,5 +1,6 @@
 {% extends 'finances/base.html' %}
 {% load humanize %}
+{% now "Y-m-d" as hoy %}
 
 {% block title %}Dashboard - Gestor Financiero{% endblock %}
 
@@ -33,9 +34,9 @@
 {% endif %}
 
 <!-- Métricas principales -->
-<div class="row g-4 mb-4">
-    <div class="col-md-3">
-        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #10b981, #059669); color: white;">
+<div class="row g-3 g-md-4 mb-4">
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #059669, #047857); color: white;">
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start mb-2">
                     <h6 class="mb-0 opacity-75">COBRADO · {{ mes_actual }}</h6>
@@ -46,8 +47,8 @@
         </div>
     </div>
 
-    <div class="col-md-3">
-        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #f59e0b, #d97706); color: white;">
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #d97706, #b45309); color: white;">
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start mb-2">
                     <h6 class="mb-0 opacity-75">PENDIENTE COBRAR</h6>
@@ -58,8 +59,8 @@
         </div>
     </div>
 
-    <div class="col-md-3">
-        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #ef4444, #dc2626); color: white;">
+    <div class="col-6 col-md-3">
+        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #dc2626, #b91c1c); color: white;">
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start mb-2">
                     <h6 class="mb-0 opacity-75">GASTOS · {{ mes_actual }}</h6>
@@ -70,9 +71,9 @@
         </div>
     </div>
 
-    <div class="col-md-3">
+    <div class="col-6 col-md-3">
         {% if balance >= 0 %}
-        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #06b6d4, #0891b2); color: white;">
+        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #0891b2, #0e7490); color: white;">
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start mb-2">
                     <h6 class="mb-0 opacity-75">BALANCE</h6>
@@ -82,7 +83,7 @@
             </div>
         </div>
         {% else %}
-        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #b91c1c, #7f1d1d); color: white;">
+        <div class="card border-0 shadow-sm h-100" style="background: linear-gradient(135deg, #991b1b, #7f1d1d); color: white;">
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start mb-2">
                     <h6 class="mb-0 opacity-75">BALANCE</h6>
@@ -101,7 +102,9 @@
         <div class="card border-0 shadow-sm h-100">
             <div class="card-header bg-transparent border-0 pt-4 pb-0 d-flex justify-content-between align-items-center">
                 <h5 class="mb-0 fw-bold">
-                    <span class="badge bg-warning bg-opacity-25 text-warning p-2 rounded-circle me-2">📅</span>
+                    <span class="badge bg-warning bg-opacity-25 text-warning p-2 rounded-circle me-2">
+                        <i class="bi bi-calendar-event"></i>
+                    </span>
                     Próximos Cobros
                 </h5>
                 <a href="{% url 'lista_cobros' %}" class="btn btn-sm btn-outline-primary">
@@ -110,19 +113,26 @@
             </div>
             <div class="card-body" style="max-height: 450px; overflow-y: auto;">
                 {% for cobro in proximos_cobros %}
-                <div class="d-flex justify-content-between align-items-center mb-2 p-3 rounded-3 bg-light border-start border-warning border-3">
+                <div class="d-flex justify-content-between align-items-center mb-2 p-3 rounded-3 bg-light border-start border-warning border-2">
                     <div class="flex-grow-1">
-                        <strong class="d-block">{{ cobro.nombre_cliente }}</strong>
-                        <small class="text-muted">{{ cobro.concepto|default:"Sin concepto" }}</small>
+                        <div class="d-flex align-items-center gap-2 mb-1">
+                            <strong class="d-block">{{ cobro.nombre_cliente }}</strong>
+                            {% if cobro.fecha_vencimiento|date:"Y-m-d" < hoy %}
+                                <span class="badge bg-danger">Vencido</span>
+                            {% endif %}
+                        </div>
+                        <small class="text-muted">
+                            {{ cobro.concepto|default:"Sin concepto" }}{% if cobro.detalle %} · {{ cobro.detalle }}{% endif %}
+                        </small>
                     </div>
                     <div class="text-end ms-3">
                         <div class="text-danger fw-bold">${{ cobro.saldo|floatformat:0|intcomma }}</div>
                         <div class="d-flex align-items-center gap-2 mt-1">
                             <small class="text-muted">
-                                <i class="bi bi-calendar"></i> Vence:{{ cobro.fecha_vencimiento|date:"d/m/Y" }}
+                                <i class="bi bi-calendar"></i> {{ cobro.fecha_vencimiento|date:"d/m/Y" }}
                             </small>
                             <a href="{% url 'registrar_pago' cobro.id %}" class="btn btn-sm btn-success">
-                                <i class="bi bi-cash"></i> Cobrar
+                                <i class="bi bi-cash"></i> Cobrado
                             </a>
                         </div>
                     </div>
@@ -141,7 +151,9 @@
         <div class="card border-0 shadow-sm h-100">
             <div class="card-header bg-transparent border-0 pt-4 pb-0 d-flex justify-content-between align-items-center">
                 <h5 class="mb-0 fw-bold">
-                    <span class="badge bg-danger bg-opacity-25 text-danger p-2 rounded-circle me-2">💸</span>
+                    <span class="badge bg-danger bg-opacity-25 text-danger p-2 rounded-circle me-2">
+                        <i class="bi bi-cash-coin"></i>
+                    </span>
                     Próximos Gastos
                 </h5>
                 <a href="{% url 'lista_gastos' %}" class="btn btn-sm btn-outline-primary">
@@ -150,23 +162,30 @@
             </div>
             <div class="card-body" style="max-height: 450px; overflow-y: auto;">
                 {% for gasto in proximos_gastos %}
-                <div class="d-flex justify-content-between align-items-center mb-2 p-3 rounded-3 bg-light border-start border-danger border-3">
+                <div class="d-flex justify-content-between align-items-center mb-2 p-3 rounded-3 bg-light border-start border-danger border-2">
                     <div class="flex-grow-1">
-                        <strong class="d-block">{{ gasto.nombre }}</strong>
+                        <div class="d-flex align-items-center gap-2 mb-1">
+                            <strong class="d-block">{{ gasto.nombre }}</strong>
+                            {% if gasto.fecha_vencimiento|date:"Y-m-d" < hoy %}
+                                <span class="badge bg-danger">Vencido</span>
+                            {% endif %}
+                        </div>
                         <small class="text-muted">{{ gasto.categoria.nombre }}</small>
                     </div>
                     <div class="text-end ms-3">
                         {% if gasto.monto %}
                             <div class="text-danger fw-bold">${{ gasto.monto|floatformat:0|intcomma }}</div>
                         {% else %}
-                            <span class="badge bg-secondary">S/M</span>
+                            <span class="badge bg-secondary" title="Sin monto definido">
+                                <i class="bi bi-question-lg"></i> S/M
+                            </span>
                         {% endif %}
                         <div class="d-flex align-items-center gap-2 mt-1">
                             <small class="text-muted">
-                                <i class="bi bi-calendar"></i> Vence:{{ gasto.fecha_vencimiento|date:"d/m/Y" }}
+                                <i class="bi bi-calendar"></i> {{ gasto.fecha_vencimiento|date:"d/m/Y" }}
                             </small>
                             <a href="{% url 'pagar_gasto' gasto.id %}" class="btn btn-sm btn-success">
-                                <i class="bi bi-check-lg"></i> Pagar
+                                <i class="bi bi-check-lg"></i> Pagado
                             </a>
                         </div>
                     </div>
@@ -218,7 +237,9 @@
                                 <td class="text-end text-danger fw-bold">${{ cobro.saldo|floatformat:0|intcomma }}</td>
                                 <td><small>{{ cobro.fecha_vencimiento|date:"d/m/Y" }}</small></td>
                                 <td class="text-end">
-                                    <a href="{% url 'registrar_pago' cobro.id %}" class="btn btn-sm btn-success">Cobrar</a>
+                                    <a href="{% url 'registrar_pago' cobro.id %}" class="btn btn-sm btn-success">
+                                        <i class="bi bi-cash"></i> Cobrado
+                                    </a>
                                 </td>
                             </tr>
                             {% endfor %}
@@ -233,7 +254,9 @@
                                 <td class="text-end text-danger fw-bold">${{ gasto.monto|floatformat:0|intcomma }}</td>
                                 <td><small>{{ gasto.fecha_vencimiento|date:"d/m/Y" }}</small></td>
                                 <td class="text-end">
-                                    <a href="{% url 'pagar_gasto' gasto.id %}" class="btn btn-sm btn-success">Pagar</a>
+                                    <a href="{% url 'pagar_gasto' gasto.id %}" class="btn btn-sm btn-success">
+                                        <i class="bi bi-check-lg"></i> Pagado
+                                    </a>
                                 </td>
                             </tr>
                             {% endfor %}
@@ -276,10 +299,10 @@
             <div class="card-body text-center">
                 {% if total_a_cobrar > 0 %}
                     <div class="mb-4">
-                        <div class="display-1 fw-bold text-success">
-                            {{ porcentaje_cobranza|floatformat:1 }}%
+                        <div class="fw-bold text-success" style="font-size: 4rem; line-height: 1;">
+                            {{ porcentaje_cobranza|floatformat:1 }}<small class="fs-3 align-top">%</small>
                         </div>
-                        <p class="text-muted">efectividad este mes</p>
+                        <p class="text-muted mt-2 mb-0">efectividad este mes</p>
                     </div>
                     <div class="progress mb-3" style="height: 35px; border-radius: 1rem;">
                         <div class="progress-bar bg-success rounded-pill"
@@ -290,11 +313,11 @@
                     <div class="row mt-4">
                         <div class="col-6">
                             <small class="text-muted">Total a cobrar</small>
-                            <div class="fw-bold">${{ total_a_cobrar|floatformat:0|intcomma }}</div>
+                            <div class="fw-bold fs-5">${{ total_a_cobrar|floatformat:0|intcomma }}</div>
                         </div>
                         <div class="col-6">
                             <small class="text-muted">Faltante</small>
-                            <div class="fw-bold text-warning">${{ pendiente_cobrar|floatformat:0|intcomma }}</div>
+                            <div class="fw-bold fs-5 text-warning">${{ pendiente_cobrar|floatformat:0|intcomma }}</div>
                         </div>
                     </div>
                 {% else %}
@@ -313,13 +336,16 @@
 {% block extra_js %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
-const ctx = document.getElementById('graficoCategorias').getContext('2d');
 const categoriasData = {{ categorias_gastos_json|safe }};
-const colores = categoriasData.map(c => c.color);
-const nombres = categoriasData.map(c => c.nombre);
-const montos = categoriasData.map(c => c.total);
+const canvas = document.getElementById('graficoCategorias');
+const leyenda = document.getElementById('leyendaCategorias');
 
-if (montos.length > 0) {
+if (canvas && categoriasData.length > 0) {
+    const ctx = canvas.getContext('2d');
+    const colores = categoriasData.map(c => c.color);
+    const nombres = categoriasData.map(c => c.nombre);
+    const montos = categoriasData.map(c => c.total);
+
     new Chart(ctx, {
         type: 'doughnut',
         data: {
@@ -354,7 +380,6 @@ if (montos.length > 0) {
     });
 }
 
-const leyenda = document.getElementById('leyendaCategorias');
 if (categoriasData.length > 0) {
     leyenda.innerHTML = '<div class="row g-2">';
     categoriasData.forEach(cat => {

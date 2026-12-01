@@ -1,4 +1,5 @@
 {% extends 'finances/base.html' %}
+{% load webpush_notifications %}
 
 {% block title %}Notificaciones{% endblock %}
 
@@ -6,13 +7,41 @@
 <div class="d-flex justify-content-between align-items-center mb-4">
     <h2 class="fw-bold mb-0"><i class="bi bi-bell text-primary"></i> Notificaciones</h2>
     {% if total_no_leidas > 0 %}
-    <!-- FIX: Botón con evento JS -->
     <button onclick="marcarTodas()" class="btn btn-success" id="btnTodas">
         <i class="bi bi-check-all"></i> Marcar todas como leídas ({{ total_no_leidas }})
     </button>
     {% endif %}
 </div>
 
+<!-- CARD DE NOTIFICACIONES PUSH -->
+<div class="card border-0 shadow-sm mb-4 bg-light">
+    <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-3">
+        <div>
+            <h5 class="fw-bold mb-1"><i class="bi bi-phone text-primary"></i> Notificaciones Push en tu Teléfono</h5>
+            <p class="text-muted mb-0 small">Recibí alertas de vencimientos aunque no tengas la página abierta.</p>
+        </div>
+        
+        <div id="push-controls">
+            <!-- El botón nativo de la librería queda oculto -->
+            <div style="display: none !important;" id="native-push-wrapper">
+                {% webpush_button %}
+            </div>
+
+            <!-- LÓGICA DE DJANGO: Si está activo, mostramos Desactivar -->
+            {% if push_activo %}
+                <button id="btn-desactivar" class="btn btn-outline-danger shadow-sm" onclick="desactivarPush()">
+                    <i class="bi bi-bell-slash"></i> Desactivar Notificaciones
+                </button>
+            {% else %}
+                <button id="btn-activar" class="btn btn-primary shadow-sm" onclick="activarPush()">
+                    <i class="bi bi-bell"></i> Activar Notificaciones
+                </button>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<!-- LISTA DE NOTIFICACIONES -->
 {% for notif in notificaciones %}
 <div class="card border-0 shadow-sm mb-2 {% if not notif.leida %}border-start border-warning border-3{% endif %}" id="notif-card-{{ notif.id }}">
     <div class="card-body py-3">
@@ -27,7 +56,6 @@
             </div>
             <div class="d-flex gap-2">
                 {% if not notif.leida %}
-                <!-- FIX: Botón con evento JS -->
                 <button onclick="marcarLeida({{ notif.id }}, this)" class="btn btn-sm btn-outline-success" title="Marcar leída">
                     <i class="bi bi-check-lg"></i>
                 </button>
@@ -57,45 +85,71 @@
 
 {% block extra_js %}
 <script>
-    // Función para marcar UNA notificación como leída sin recargar
+    // 1. Función para ACTIVAR (Hace clic en el oculto y recarga)
+    function activarPush() {
+        const nativeBtn = document.querySelector('#native-push-wrapper button');
+        if (nativeBtn) {
+            nativeBtn.click(); // Dispara la magia de django-webpush
+            // Esperamos 2 segundos y recargamos para que Django lea que ya está activo
+            setTimeout(() => {
+                window.location.reload();
+            }, 2000);
+        }
+    }
+
+    // 2. Función para DESACTIVAR
+    function desactivarPush() {
+        if (!confirm('¿Seguro que querés desactivar las notificaciones en este dispositivo?')) return;
+
+        // Primero desuscribimos el navegador por las dudas
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.ready.then(registration => {
+                registration.pushManager.getSubscription().then(subscription => {
+                    if (subscription) {
+                        subscription.unsubscribe();
+                    }
+                });
+            });
+        }
+
+        // Después borramos de la base de datos y recargamos
+        fetch('{% url "desactivar_push" %}', {
+            method: 'POST',
+            headers: {
+                'X-CSRFToken': '{{ csrf_token }}',
+                'X-Requested-With': 'XMLHttpRequest'
+            }
+        }).then(() => {
+            window.location.reload();
+        });
+    }
+
+    // 3. Funciones de marcar notificaciones
     function marcarLeida(id, btnElement) {
         fetch(`/notificaciones/leer/${id}/`, {
-            headers: {
-                'X-Requested-With': 'XMLHttpRequest' // Le dice a Django que es AJAX
-            }
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
         })
         .then(response => response.json())
         .then(data => {
             if (data.status === 'success') {
-                // 1. Le quitamos el borde amarillo a la tarjeta
                 const card = document.getElementById(`notif-card-${id}`);
-                card.classList.remove('border-start', 'border-warning', 'border-3');
-                
-                // 2. Le quitamos la etiqueta "NUEVA"
+                if(card) card.classList.remove('border-start', 'border-warning', 'border-3');
                 const badge = document.getElementById(`notif-badge-${id}`);
                 if (badge) badge.remove();
-                
-                // 3. Le quitamos la negrita al título
                 const title = document.getElementById(`notif-title-${id}`);
                 if (title) title.classList.remove('fw-bold');
-                
-                // 4. Hacemos desaparecer el botón de "tick" verde
-                btnElement.remove();
+                if(btnElement) btnElement.remove();
             }
         });
     }
 
-    // Función para marcar TODAS como leídas
     function marcarTodas() {
         fetch(`{% url 'marcar_todas_leidas' %}`, {
-            headers: {
-                'X-Requested-With': 'XMLHttpRequest'
-            }
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
         })
         .then(response => response.json())
         .then(data => {
             if (data.status === 'success') {
-                // Como son todas, recargamos la página para que la lista quede limpia
                 window.location.reload();
             }
         });

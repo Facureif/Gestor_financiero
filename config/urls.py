@@ -23,6 +23,7 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('', include('finances.urls')),
     path('', include('usuarios.urls')),
+    path('webpush/', include('webpush.urls')),
 ]
 
 if settings.DEBUG:

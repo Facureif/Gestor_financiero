@@ -1,0 +1,75 @@
+{% extends 'finances/base.html' %}
+
+{% block title %}Mi Empresa - Gestor Financiero{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-lg-8">
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <h2 class="fw-bold mb-0"><i class="bi bi-building text-primary"></i> Mi Empresa</h2>
+        </div>
+
+        <div class="card border-0 shadow-sm">
+            <div class="card-body p-4">
+                <form method="POST" enctype="multipart/form-data">
+                    {% csrf_token %}
+                    
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-8">
+                            <label class="form-label small text-muted">Nombre de la Empresa / Negocio</label>
+                            <input type="text" name="nombre_empresa" class="form-control" value="{{ perfil.nombre_empresa|default:'' }}" placeholder="Ej: Mi Estudio Contable">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small text-muted">CUIT / CUIL</label>
+                            <input type="text" name="cuit_empresa" class="form-control" value="{{ perfil.cuit_empresa|default:'' }}" placeholder="20-12345678-9">
+                        </div>
+                    </div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label small text-muted">Condición frente al IVA</label>
+                            <input type="text" name="condicion_iva" class="form-control" value="{{ perfil.condicion_iva|default:'' }}" placeholder="Ej: Monotributista">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small text-muted">Teléfono</label>
+                            <input type="text" name="telefono_empresa" class="form-control" value="{{ perfil.telefono_empresa|default:'' }}" placeholder="+54 11 1234-5678">
+                        </div>
+                    </div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label small text-muted">Email de Contacto</label>
+                            <input type="email" name="email_empresa" class="form-control" value="{{ perfil.email_empresa|default:'' }}" placeholder="contacto@miempresa.com">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small text-muted">Sitio Web</label>
+                            <input type="text" name="sitio_web" class="form-control" value="{{ perfil.sitio_web|default:'' }}" placeholder="www.miempresa.com">
+                        </div>
+                    </div>
+
+                    <div class="mb-4">
+                        <label class="form-label small text-muted">Dirección</label>
+                        <input type="text" name="direccion_empresa" class="form-control" value="{{ perfil.direccion_empresa|default:'' }}" placeholder="Av. Siempre Viva 123, Buenos Aires">
+                    </div>
+
+                    <div class="mb-4">
+                        <label class="form-label small text-muted"><i class="bi bi-image"></i> Logo de la Empresa</label>
+                        <input type="file" name="logo" class="form-control" accept="image/*">
+                        {% if perfil.logo %}
+                        <div class="mt-2 p-2 border rounded d-inline-block bg-light">
+                            <img src="{{ perfil.logo.url }}" alt="Logo" style="max-height: 80px;">
+                        </div>
+                        {% else %}
+                        <small class="text-muted d-block mt-1">Subí un logo (PNG o JPG) para que aparezca en tus comprobantes PDF.</small>
+                        {% endif %}
+                    </div>
+
+                    <button type="submit" class="btn btn-primary w-100">
+                        <i class="bi bi-save"></i> Guardar Datos de la Empresa
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

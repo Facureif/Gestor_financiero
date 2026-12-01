@@ -1,13 +1,16 @@
 import os
 from pathlib import Path
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = 'django-insecure-finanzas-app-2024-cambia-esta-clave'
+# Cargar variables desde el archivo .env
+load_dotenv(os.path.join(BASE_DIR, '.env'))
 
-DEBUG = True
-
-ALLOWED_HOSTS = ['*']
+# Leer del archivo .env
+SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-default-key-if-fails')
+DEBUG = os.environ.get('DEBUG', 'True') == 'True'
+ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', '').split(',')
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -21,10 +24,12 @@ INSTALLED_APPS = [
     'finances',
     'reports',
     'usuarios',
+    'webpush',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware', # <-- LO DEJAMOS SIEMPRE ACTIVO (Funciona local y en Render)
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -54,12 +59,19 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
+# --- CONFIGURACIÓN DE BASE DE DATOS ---
+# Por defecto (Local), usa finanzas.db
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'finanzas.db',
     }
 }
+
+# Si estamos en Render, usamos db.sqlite3
+if os.environ.get('RENDER'):
+    DATABASES['default']['NAME'] = BASE_DIR / 'db.sqlite3'
+
 
 AUTH_PASSWORD_VALIDATORS = []
 
@@ -70,6 +82,10 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATICFILES_DIRS = [os.path.join(BASE_DIR, 'static')]
+STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
+
+# Configuración de WhiteNoise para servir estáticos en producción
+STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 MEDIA_URL = 'media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
@@ -80,52 +96,22 @@ LOGIN_URL = 'login'
 LOGIN_REDIRECT_URL = 'dashboard'
 LOGOUT_REDIRECT_URL = 'login'
 
-# Configuración para PythonAnywhere
-import os
-
-if os.environ.get('PYTHONANYWHERE_DOMAIN'):
+# --- CONFIGURACIÓN DE SEGURIDAD PARA RENDER ---
+if os.environ.get('RENDER'):
     DEBUG = False
-    ALLOWED_HOSTS = ['*']
-    STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-    STATICFILES_DIRS = [os.path.join(BASE_DIR, 'static')]
+    # En Render, ALLOWED_HOSTS debe incluir tu dominio. 
+    # Podés poner '*' para pruebas, pero lo ideal es tu URL.
+    ALLOWED_HOSTS = ['*'] 
     
-    # Forzar HTTPS
+    # Forzar HTTPS en producción
     CSRF_COOKIE_SECURE = True
     SESSION_COOKIE_SECURE = True
 
-
-import os
-
-# Ruta para archivos estáticos (siempre necesaria)
-STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-
-# Para Render
-if os.environ.get('RENDER'):
-    DEBUG = False
-    ALLOWED_HOSTS = ['*']
-    
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
-        }
-    }
-    
-    MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
-    STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'  
-
-
-# Modo desktop: usa SQLite y permite todo
-import os
-DESKTOP_MODE = not os.environ.get('PYTHONANYWHERE_DOMAIN')
-
-if DESKTOP_MODE:
-    DEBUG = True
-    ALLOWED_HOSTS = ['*']
-
-# Modo desktop
-import os
-if os.environ.get('DESKTOP_MODE'):
-    DEBUG = True
-    ALLOWED_HOSTS = ['*']    
-
+# ==========================================
+# CONFIGURACIÓN DE NOTIFICACIONES PUSH
+# ==========================================
+WEBPUSH_SETTINGS = {
+    "VAPID_PUBLIC_KEY": os.environ.get('VAPID_PUBLIC_KEY', ''),
+    "VAPID_PRIVATE_KEY": os.environ.get('VAPID_PRIVATE_KEY', ''),
+    "VAPID_ADMIN_EMAIL": os.environ.get('VAPID_ADMIN_EMAIL', 'admin@ejemplo.com')
+}

@@ -366,6 +366,9 @@
         .mb-4 { margin-bottom: 1.5rem !important; }
         
     </style>
+
+    {% load webpush_notifications %}
+    {% webpush_header %}
 </head>
 <body>
     
@@ -421,7 +424,17 @@
                         <i class="bi bi-bell"></i> Notificaciones
                     </a>
                 </li>
-                
+                <li class="nav-item">
+                    <a class="nav-link" href="{% url 'lista_categorias' %}">
+                        <i class="bi bi-tags"></i> Categorías
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link" href="{% url 'editar_perfil' %}">
+                        <i class="bi bi-building"></i> Mi Empresa
+                    </a>
+                </li>
+                                
                 <!-- SUBMENÚ RESÚMENES -->
                 <li class="nav-item mt-2">
                     <a class="nav-link d-flex justify-content-between align-items-center" data-bs-toggle="collapse" href="#menuResumenes" role="button" aria-expanded="false">

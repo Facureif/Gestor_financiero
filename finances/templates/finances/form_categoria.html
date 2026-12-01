@@ -1,0 +1,47 @@
+{% extends 'finances/base.html' %}
+
+{% block title %}{% if categoria %}Editar{% else %}Nueva{% endif %} Categoría{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-6">
+        <div class="mb-3">
+            <a href="{% url 'lista_categorias' %}" class="btn btn-outline-secondary btn-sm">
+                <i class="bi bi-arrow-left"></i> Volver a Categorías
+            </a>
+        </div>
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-primary text-white">
+                <h4 class="mb-0">{% if categoria %}Editar{% else %}Nueva{% endif %} Categoría</h4>
+            </div>
+            <div class="card-body">
+                <form method="POST">
+                    {% csrf_token %}
+                    <div class="mb-3">
+                        <label class="form-label">Nombre *</label>
+                        <input type="text" name="nombre" class="form-control" required value="{{ categoria.nombre|default:'' }}">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Tipo *</label>
+                        <select name="tipo" class="form-select">
+                            <option value="gasto" {% if categoria.tipo == 'gasto' %}selected{% endif %}>Gasto</option>
+                            <option value="ingreso" {% if categoria.tipo == 'ingreso' %}selected{% endif %}>Ingreso</option>
+                        </select>
+                    </div>
+                    <div class="row mb-3">
+                        <div class="col-6">
+                            <label class="form-label">Icono (Emoji)</label>
+                            <input type="text" name="icono" class="form-control" value="{{ categoria.icono|default:'📦' }}">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label">Color</label>
+                            <input type="color" name="color" class="form-control form-control-color w-100" value="{{ categoria.color|default:'#3498db' }}">
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100">Guardar Categoría</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

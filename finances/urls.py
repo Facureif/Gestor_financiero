@@ -56,9 +56,17 @@ urlpatterns = [
     path('gastos/exportar/excel/', views.exportar_gastos_excel, name='exportar_gastos_excel'),
     path('gastos/exportar/pdf/', views.exportar_gastos_pdf, name='exportar_gastos_pdf'),
     path('vencidos/', views.vencidos_impagos, name='vencidos_impagos'),
+    path('notificaciones/desactivar-push/', views.desactivar_push, name='desactivar_push'),
+    path('mi-empresa/', views.editar_perfil, name='editar_perfil'),
 
     # Calendario
     path('calendario/', views.vista_calendario, name='calendario'),
     path('api/calendario/', views.api_eventos_calendario, name='api_eventos_calendario'),
+
+    # Categorías
+    path('categorias/', views.lista_categorias, name='lista_categorias'),
+    path('categorias/crear/', views.crear_categoria, name='crear_categoria'),
+    path('categorias/editar/<int:pk>/', views.editar_categoria, name='editar_categoria'),
+    path('categorias/eliminar/<int:pk>/', views.eliminar_categoria, name='eliminar_categoria'),
 
 ]

@@ -11,7 +11,7 @@
         </h2>
         <p class="text-muted mt-1 mb-0">{{ nombre_mes }} {{ año_actual }}</p>
     </div>
-        <div class="d-flex gap-2">
+    <div class="d-flex gap-2">
         <a href="{% url 'exportar_cobros_excel' %}?{{ request.GET.urlencode }}" class="btn btn-outline-success shadow-sm" title="Exportar a Excel">
             <i class="bi bi-file-earmark-excel"></i>
         </a>
@@ -59,7 +59,7 @@
             <div class="col-md-3">
                 <label class="form-label small text-muted">Buscar</label>
                 <input type="text" name="buscar" class="form-control"
-                       value="{{ filtros.buscar }}" placeholder="Cliente, sistema, plan...">
+                       value="{{ filtros.buscar }}" placeholder="Cliente, concepto, detalle...">
             </div>
             <div class="col-md-2 d-flex align-items-end gap-2">
                 <button type="submit" class="btn btn-primary flex-grow-1">
@@ -74,9 +74,7 @@
 </div>
 
 <!-- Totales -->
-<!-- Totales del mes -->
 <div class="row g-4 mb-4">
-    <!-- 1. EMITIDO / FACTURADO -->
     <div class="col-md-4">
         <div class="card border-0 shadow-sm text-white" style="background: linear-gradient(135deg, #3b82f6, #2563eb);">
             <div class="card-body">
@@ -90,10 +88,9 @@
             </div>
         </div>
     </div>
-    
-    <!-- 2. RECAUDADO / COBRADO -->
+
     <div class="col-md-4">
-        <div class="card border-0 shadow-sm text-white" style="background: linear-gradient(135deg, #10b981, #059669);">
+        <div class="card border-0 shadow-sm text-white" style="background: linear-gradient(135deg, #059669, #047857);">
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start">
                     <div>
@@ -105,10 +102,9 @@
             </div>
         </div>
     </div>
-    
-    <!-- 3. PENDIENTE -->
+
     <div class="col-md-4">
-        <div class="card border-0 shadow-sm text-white" style="background: linear-gradient(135deg, #ef4444, #dc2626);">
+        <div class="card border-0 shadow-sm text-white" style="background: linear-gradient(135deg, #dc2626, #b91c1c);">
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start">
                     <div>
@@ -130,13 +126,13 @@
                 <thead class="table-light">
                     <tr>
                         <th>Cliente</th>
-                        <th>Detalle</th>
-                        <th class="text-end">Total</th>
-                        <th class="text-end">Pagado</th>
+                        <th class="d-none d-md-table-cell">Detalle</th>
+                        <th class="text-end d-none d-sm-table-cell">Total</th>
+                        <th class="text-end d-none d-sm-table-cell">Pagado</th>
                         <th class="text-end">Saldo</th>
                         <th>Vence</th>
                         <th class="text-center">Estado</th>
-                        <th class="text-center">Comp.</th>
+                        <th class="text-center d-none d-md-table-cell">Comp.</th>
                         <th class="text-end">Acciones</th>
                     </tr>
                 </thead>
@@ -155,9 +151,9 @@
                             <br><small class="text-muted">{{ cobro.concepto }}</small>
                             {% endif %}
                         </td>
-                        <td>{{ cobro.detalle|default:"—" }}</td>
-                        <td class="text-end">${{ cobro.monto_total|floatformat:0|intcomma }}</td>
-                        <td class="text-end text-success">${{ cobro.monto_pagado|floatformat:0|intcomma }}</td>
+                        <td class="d-none d-md-table-cell">{{ cobro.detalle|default:"—" }}</td>
+                        <td class="text-end d-none d-sm-table-cell">${{ cobro.monto_total|floatformat:0|intcomma }}</td>
+                        <td class="text-end text-success d-none d-sm-table-cell">${{ cobro.monto_pagado|floatformat:0|intcomma }}</td>
                         <td class="text-end {% if cobro.saldo > 0 %}text-danger fw-bold{% endif %}">
                             ${{ cobro.saldo|floatformat:0|intcomma }}
                         </td>
@@ -183,7 +179,7 @@
                                 <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">Cancelado</span>
                             {% endif %}
                         </td>
-                        <td class="text-center">
+                        <td class="text-center d-none d-md-table-cell">
                             {% if cobro.comprobante %}
                                 <a href="{{ cobro.comprobante.url }}" target="_blank" class="btn btn-sm btn-outline-info" title="Ver comprobante">
                                     <i class="bi bi-paperclip"></i>
@@ -196,7 +192,7 @@
                             <div class="btn-group btn-group-sm" role="group">
                                 {% if cobro.saldo > 0 %}
                                 <a href="{% url 'registrar_pago' cobro.id %}" class="btn btn-outline-success" title="Registrar pago">
-                                    <i class="bi bi-cash-coin"></i>
+                                    <i class="bi bi-cash"></i>
                                 </a>
                                 {% endif %}
                                 <a href="{% url 'comprobante_pdf' cobro.id %}" class="btn btn-outline-danger" title="Descargar PDF">
@@ -231,4 +227,37 @@
         </div>
     </div>
 </div>
+
+<!-- Paginación (preserva TODOS los filtros) -->
+{% if cobros.has_other_pages %}
+<nav aria-label="Page navigation" class="mt-4">
+    <ul class="pagination justify-content-center">
+        {% if cobros.has_previous %}
+            <li class="page-item">
+                <a class="page-link" href="?page={{ cobros.previous_page_number }}{% if querystring %}&{{ querystring }}{% endif %}">Anterior</a>
+            </li>
+        {% else %}
+            <li class="page-item disabled"><span class="page-link">Anterior</span></li>
+        {% endif %}
+
+        {% for i in cobros.paginator.page_range %}
+            {% if cobros.number == i %}
+                <li class="page-item active"><span class="page-link">{{ i }}</span></li>
+            {% else %}
+                <li class="page-item">
+                    <a class="page-link" href="?page={{ i }}{% if querystring %}&{{ querystring }}{% endif %}">{{ i }}</a>
+                </li>
+            {% endif %}
+        {% endfor %}
+
+        {% if cobros.has_next %}
+            <li class="page-item">
+                <a class="page-link" href="?page={{ cobros.next_page_number }}{% if querystring %}&{{ querystring }}{% endif %}">Siguiente</a>
+            </li>
+        {% else %}
+            <li class="page-item disabled"><span class="page-link">Siguiente</span></li>
+        {% endif %}
+    </ul>
+</nav>
+{% endif %}
 {% endblock %}

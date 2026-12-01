@@ -3,24 +3,24 @@ from decimal import Decimal
 from io import BytesIO
 import calendar
 import json
-
+from django.core.paginator import Paginator
 from dateutil.relativedelta import relativedelta
-
+import os
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image 
+from django.conf import settings
 from django.shortcuts import render, redirect, get_object_or_404
 from django.http import HttpResponse, JsonResponse
 from django.db.models import Sum, Q, Count
 from django.utils import timezone
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-
 import openpyxl
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from reportlab.lib.units import mm
-
-from .models import Categoria, Cliente, Cobro, Gasto, ItemCobro, ItemGasto, Notificacion
+from .models import Categoria, Cliente, Cobro, Gasto, ItemCobro, ItemGasto, Notificacion, Perfil
 
 # Diccionario para los meses en español
 MESES_ES = {
@@ -34,6 +34,41 @@ MESES_ES = {
 def hoy_local():
     """Devuelve la fecha actual en la zona horaria local"""
     return timezone.localtime(timezone.now()).date()
+
+def get_pdf_header(request, styles):
+    """Genera la cabecera con el logo y datos de la empresa para los PDFs"""
+    perfil, _ = Perfil.objects.get_or_create(usuario=request.user)
+    
+    logo_element = ""
+    if perfil.logo:
+        try:
+            # Necesitas tener importado Image de reportlab.platypus
+            from reportlab.platypus import Image
+            img = Image(perfil.logo.path)
+            aspect = img.imageWidth / img.imageHeight
+            img.drawHeight = 20 * mm
+            img.drawWidth = img.drawHeight * aspect
+            logo_element = img
+        except Exception:
+            pass
+
+    emisor_info = f"""
+    <font size="14"><b>{perfil.nombre_empresa or request.user.username}</b></font><br/><br/>
+    <b>Condición IVA:</b> {perfil.condicion_iva or '-'}<br/>
+    <b>CUIT:</b> {perfil.cuit_empresa or '-'}<br/>
+    <b>Dirección:</b> {perfil.direccion_empresa or '-'}<br/>
+    <b>Tel:</b> {perfil.telefono_empresa or '-'} | <b>Email:</b> {perfil.email_empresa or '-'}
+    """
+
+    header_data = [[logo_element, Paragraph(emisor_info, styles['Normal'])]]
+    t_header = Table(header_data, colWidths=[40*mm, 120*mm])
+    t_header.setStyle(TableStyle([
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
+    ]))
+    
+    # Retorna una lista de elementos para agregar al PDF
+    return [t_header, Spacer(1, 15), Paragraph("<hr/>", styles['Normal']), Spacer(1, 15)]    
 
 
 def actualizar_estados(request=None):
@@ -220,7 +255,6 @@ def dashboard(request):
 
 
 # ============ COBROS ============
-
 @login_required
 def lista_cobros(request):
     actualizar_estados(request)
@@ -231,15 +265,22 @@ def lista_cobros(request):
     estado = request.GET.get('estado', '')
     buscar = request.GET.get('buscar', '')
 
-    cobros = Cobro.objects.filter(usuario=request.user)
+    cobros_base = Cobro.objects.filter(usuario=request.user)
+
+    # Años disponibles (dinámico, según datos reales)
+    años_qs = cobros_base.dates('fecha_vencimiento', 'year')
+    años_disponibles = sorted({d.year for d in años_qs} | {hoy.year})
+
+    cobros = cobros_base
 
     if mes:
         mes = int(mes)
         if año:
             año = int(año)
+            # FIX: incluir cobros sin fecha_vencimiento usando fecha_emision
             cobros = cobros.filter(
-                fecha_vencimiento__month=mes,
-                fecha_vencimiento__year=año
+                Q(fecha_vencimiento__month=mes, fecha_vencimiento__year=año) |
+                Q(fecha_vencimiento__isnull=True, fecha_emision__month=mes, fecha_emision__year=año)
             )
     elif año:
         año = int(año)
@@ -249,7 +290,6 @@ def lista_cobros(request):
         cobros = cobros.filter(estado=estado)
 
     if buscar:
-        # FIX: Buscar en concepto y detalle en vez de sistema y plan
         cobros = cobros.filter(
             Q(nombre_cliente__icontains=buscar) |
             Q(concepto__icontains=buscar) |
@@ -258,17 +298,26 @@ def lista_cobros(request):
 
     cobros = cobros.select_related('cliente').order_by('fecha_vencimiento')
 
+    paginator = Paginator(cobros, 10)
+    page_number = request.GET.get('page')
+    page_obj = paginator.get_page(page_number)
+
     totales = cobros.aggregate(
         total=Sum('monto_total'),
         pagado=Sum('monto_pagado'),
         pendiente=Sum('saldo')
     )
 
+    # Querystring sin 'page' para preservar filtros en la paginación
+    params = request.GET.copy()
+    params.pop('page', None)
+
     context = {
-        'cobros': cobros,
+        'cobros': page_obj,
         'totales': totales,
         'meses': [(i, MESES_ES[i]) for i in range(1, 13)],
-        'años': range(2024, hoy.year + 2),
+        'años': años_disponibles,
+        'querystring': params.urlencode(),
         'filtros': {
             'mes': int(mes) if mes else '',
             'año': int(año) if año else '',
@@ -278,107 +327,90 @@ def lista_cobros(request):
         'nombre_mes': MESES_ES[int(mes)] if mes else '',
         'año_actual': int(año) if año else hoy.year,
     }
-
     return render(request, 'finances/lista_cobros.html', context)
 
+# ============ COBROS ============
 
 @login_required
 def crear_cobro(request):
     if request.method == 'POST':
         try:
-            monto_total = float(request.POST.get('monto_total', 0) or 0)
-            monto_pagado = float(request.POST.get('monto_pagado', 0) or 0)
-            meses_a_generar = int(request.POST.get('meses_a_generar', 1) or 1)
-            es_recurrente = request.POST.get('es_recurrente') == 'on'
-            cliente_id = request.POST.get('cliente') or None
-
             fecha_str = request.POST.get('fecha_vencimiento')
-            if fecha_str:
-                fecha_vencimiento = datetime.strptime(fecha_str, '%Y-%m-%d').date()
-            else:
-                fecha_vencimiento = hoy_local()
+            fecha_vencimiento = datetime.strptime(fecha_str, '%Y-%m-%d').date() if fecha_str else hoy_local()
             
-            fecha_emision = hoy_local()
+            if fecha_vencimiento < hoy_local():
+                messages.error(request, '❌ La fecha de vencimiento no puede ser en el pasado.')
+                raise Exception("Fecha pasada")
 
-            cobro_base = Cobro.objects.create(
-                usuario=request.user,
-                cliente_id=cliente_id,
-                nombre_cliente=request.POST.get('nombre_cliente'),
-                concepto=request.POST.get('concepto', ''), 
-                detalle=request.POST.get('detalle', ''),
-                monto_total=monto_total,
-                monto_pagado=monto_pagado,
-                fecha_emision=fecha_emision,
-                fecha_vencimiento=fecha_vencimiento,
-                es_recurrente=es_recurrente,
-                periodicidad=request.POST.get('periodicidad', 'mensual'),
-                forma_pago=request.POST.get('forma_pago', 'transferencia'),
-                observaciones=request.POST.get('observaciones', ''),
-                meses_a_generar=meses_a_generar,
-            )
-
-            # Guardar los ítems (si vienen del formulario)
+            # Ítems
             descripciones = request.POST.getlist('item_descripcion[]')
             cantidades = request.POST.getlist('item_cantidad[]')
             precios = request.POST.getlist('item_precio[]')
             
+            items_validos = []
+            total_calculado = Decimal('0.00')
+            
             for i in range(len(descripciones)):
-                if descripciones[i] and precios[i]: # Solo guarda si hay datos
-                    ItemCobro.objects.create(
-                        cobro=cobro_base,
-                        descripcion=descripciones[i],
-                        cantidad=Decimal(cantidades[i] or 1),
-                        precio_unitario=Decimal(precios[i])
-                    )
+                if descripciones[i] and precios[i]:
+                    cant = Decimal(cantidades[i] or 1)
+                    prec = Decimal(precios[i])
+                    items_validos.append({'descripcion': descripciones[i], 'cantidad': cant, 'precio_unitario': prec})
+                    total_calculado += (cant * prec)
+
+            # Monto: si hay ítems, gana el total calculado. Si no, el manual. Si no, 0.
+            monto_manual = request.POST.get('monto_total')
+            monto_final = total_calculado if items_validos else (Decimal(monto_manual) if monto_manual else Decimal('0.00'))
+
+            cobro_base = Cobro.objects.create(
+                usuario=request.user,
+                cliente_id=request.POST.get('cliente') or None,
+                nombre_cliente=request.POST.get('nombre_cliente'),
+                concepto=request.POST.get('concepto', ''), 
+                detalle=request.POST.get('detalle', ''),
+                monto_total=monto_final,
+                monto_pagado=Decimal(request.POST.get('monto_pagado', 0) or 0),
+                fecha_emision=hoy_local(),
+                fecha_vencimiento=fecha_vencimiento,
+                es_recurrente=request.POST.get('es_recurrente') == 'on',
+                periodicidad=request.POST.get('periodicidad', 'mensual'),
+                forma_pago=request.POST.get('forma_pago', 'transferencia'),
+                observaciones=request.POST.get('observaciones', ''),
+                meses_a_generar=int(request.POST.get('meses_a_generar', 1) or 1),
+            )
+
+            for item in items_validos:
+                ItemCobro.objects.create(cobro=cobro_base, **item)
 
             if request.FILES.get('comprobante'):
                 cobro_base.comprobante = request.FILES['comprobante']
                 cobro_base.save()
 
-            cobros_creados = 1
-            if es_recurrente and meses_a_generar > 1:
+            # Recurrencia
+            if cobro_base.es_recurrente and cobro_base.meses_a_generar > 1:
                 fecha_actual = fecha_vencimiento
-
-                for i in range(1, meses_a_generar):
-                    if cobro_base.periodicidad == 'mensual':
-                        fecha_actual = fecha_actual + relativedelta(months=1)
-                    elif cobro_base.periodicidad == 'quincenal':
-                        fecha_actual = fecha_actual + relativedelta(days=15)
-                    elif cobro_base.periodicidad == 'bimestral':
-                        fecha_actual = fecha_actual + relativedelta(months=2)
-                    elif cobro_base.periodicidad == 'trimestral':
-                        fecha_actual = fecha_actual + relativedelta(months=3)
-                    elif cobro_base.periodicidad == 'semestral':
-                        fecha_actual = fecha_actual + relativedelta(months=6)
-                    elif cobro_base.periodicidad == 'anual':
-                        fecha_actual = fecha_actual + relativedelta(years=1)
-                    else:
-                        fecha_actual = fecha_actual + relativedelta(months=1)
+                for i in range(1, cobro_base.meses_a_generar):
+                    if cobro_base.periodicidad == 'mensual': fecha_actual += relativedelta(months=1)
+                    elif cobro_base.periodicidad == 'quincenal': fecha_actual += relativedelta(days=15)
+                    elif cobro_base.periodicidad == 'bimestral': fecha_actual += relativedelta(months=2)
+                    elif cobro_base.periodicidad == 'trimestral': fecha_actual += relativedelta(months=3)
+                    elif cobro_base.periodicidad == 'semestral': fecha_actual += relativedelta(months=6)
+                    elif cobro_base.periodicidad == 'anual': fecha_actual += relativedelta(years=1)
+                    else: fecha_actual += relativedelta(months=1)
 
                     Cobro.objects.create(
-                        usuario=request.user,
-                        cliente_id=cliente_id,
-                        nombre_cliente=cobro_base.nombre_cliente,
-                        concepto=cobro_base.concepto,  # FIX
-                        detalle=cobro_base.detalle,    # FIX
-                        monto_total=monto_total,
-                        monto_pagado=0,
-                        fecha_emision=hoy_local(),
-                        fecha_vencimiento=fecha_actual,
-                        estado='pendiente',
-                        forma_pago=cobro_base.forma_pago,
-                        es_recurrente=True,
-                        periodicidad=cobro_base.periodicidad,
-                        meses_a_generar=1,
-                        observaciones=f'Generado auto - Mes {i+1}/{meses_a_generar}'
+                        usuario=request.user, cliente_id=cobro_base.cliente_id, nombre_cliente=cobro_base.nombre_cliente,
+                        concepto=cobro_base.concepto, detalle=cobro_base.detalle, monto_total=monto_final,
+                        monto_pagado=0, fecha_emision=hoy_local(), fecha_vencimiento=fecha_actual, estado='pendiente',
+                        forma_pago=cobro_base.forma_pago, es_recurrente=True, periodicidad=cobro_base.periodicidad,
+                        meses_a_generar=1, observaciones=f'Generado auto - Mes {i+1}/{cobro_base.meses_a_generar}'
                     )
-                    cobros_creados += 1
 
-            messages.success(request, f'✅ {cobros_creados} cobro(s) creado(s)')
+            messages.success(request, '✅ Cobro(s) creado(s) exitosamente.')
             return redirect('lista_cobros')
 
         except Exception as e:
-            messages.error(request, f'❌ Error: {str(e)}')
+            if str(e) != "Fecha pasada":
+                messages.error(request, f'❌ Error: {str(e)}')
 
     clientes = Cliente.objects.filter(usuario=request.user, activo=True)
     return render(request, 'finances/form_cobro.html', {'clientes': clientes})
@@ -394,51 +426,56 @@ def editar_cobro(request, pk):
             cobro.nombre_cliente = request.POST.get('nombre_cliente')
             cobro.concepto = request.POST.get('concepto', '')  
             cobro.detalle = request.POST.get('detalle', '') 
-            cobro.monto_total = request.POST.get('monto_total')
-            cobro.monto_pagado = request.POST.get('monto_pagado', 0)
+            cobro.monto_pagado = Decimal(request.POST.get('monto_pagado', 0) or 0)
             cobro.fecha_vencimiento = request.POST.get('fecha_vencimiento')
             cobro.estado = request.POST.get('estado', 'pendiente')
             cobro.forma_pago = request.POST.get('forma_pago', 'transferencia')
             cobro.observaciones = request.POST.get('observaciones', '')
 
-            actualizar_siguientes = request.POST.get('actualizar_siguientes') == 'on'
+            # Ítems
+            descripciones = request.POST.getlist('item_descripcion[]')
+            cantidades = request.POST.getlist('item_cantidad[]')
+            precios = request.POST.getlist('item_precio[]')
+            
+            cobro.items.all().delete()
+            items_validos = []
+            total_calculado = Decimal('0.00')
+
+            for i in range(len(descripciones)):
+                if descripciones[i] and precios[i]:
+                    cant = Decimal(cantidades[i] or 1)
+                    prec = Decimal(precios[i])
+                    items_validos.append({'descripcion': descripciones[i], 'cantidad': cant, 'precio_unitario': prec})
+                    total_calculado += (cant * prec)
+
+            # Asignar monto
+            monto_manual = request.POST.get('monto_total')
+            if items_validos:
+                cobro.monto_total = total_calculado
+            elif monto_manual:
+                cobro.monto_total = Decimal(monto_manual)
+            # Si no hay nada, mantiene el valor anterior de la BD (cobro.monto_total)
 
             if request.FILES.get('comprobante'):
                 cobro.comprobante = request.FILES['comprobante']
-
+            
             cobro.save()
 
-            if actualizar_siguientes:
-                nuevo_monto = Decimal(str(cobro.monto_total))
+            for item in items_validos:
+                ItemCobro.objects.create(cobro=cobro, **item)
 
-                if cobro.cliente_id:
-                    filtro_cliente = Q(cliente_id=cobro.cliente_id)
-                else:
-                    filtro_cliente = Q(
-                        cliente_id__isnull=True,
-                        nombre_cliente=cobro.nombre_cliente
-                    )
-
-                siguientes = Cobro.objects.filter(
-                    filtro_cliente,
-                    usuario=request.user,
-                    fecha_vencimiento__gt=cobro.fecha_vencimiento,
-                    estado__in=['pendiente', 'parcial']
-                )
-
+            if request.POST.get('actualizar_siguientes') == 'on':
+                filtro_cliente = Q(cliente_id=cobro.cliente_id) if cobro.cliente_id else Q(cliente_id__isnull=True, nombre_cliente=cobro.nombre_cliente)
+                siguientes = Cobro.objects.filter(filtro_cliente, usuario=request.user, fecha_vencimiento__gt=cobro.fecha_vencimiento, estado__in=['pendiente', 'parcial'])
                 actualizados = 0
                 for c in siguientes:
-                    c.monto_total = nuevo_monto
+                    c.monto_total = cobro.monto_total
                     c.monto_pagado = Decimal('0')
                     c.save()
                     actualizados += 1
-
-                messages.success(
-                    request,
-                    f'✅ Cobro actualizado y {actualizados} siguientes ajustados'
-                )
+                messages.success(request, f'✅ Cobro actualizado y {actualizados} siguientes ajustados.')
             else:
-                messages.success(request, '✅ Cobro actualizado')
+                messages.success(request, '✅ Cobro actualizado.')
 
             return redirect('lista_cobros')
         except Exception as e:
@@ -446,6 +483,7 @@ def editar_cobro(request, pk):
 
     clientes = Cliente.objects.filter(usuario=request.user, activo=True)
     return render(request, 'finances/form_cobro.html', {'cobro': cobro, 'clientes': clientes})
+
 
 
 @login_required
@@ -757,16 +795,14 @@ def exportar_historial_pdf(request, slug):
     
     return response
 
-
 @login_required
 def generar_comprobante_pdf(request, pk):
     """Genera un comprobante de pago en PDF"""
     cobro = get_object_or_404(Cobro, pk=pk, usuario=request.user)
+    perfil, created = Perfil.objects.get_or_create(usuario=request.user)
 
     response = HttpResponse(content_type='application/pdf')
-    response['Content-Disposition'] = (
-        f'attachment; filename="comprobante_{cobro.nombre_cliente}_{cobro.id}.pdf"'
-    )
+    response['Content-Disposition'] = f'attachment; filename="comprobante_{cobro.nombre_cliente}_{cobro.id}.pdf"'
 
     doc = SimpleDocTemplate(
         response, pagesize=A4,
@@ -775,14 +811,55 @@ def generar_comprobante_pdf(request, pk):
     elements = []
     styles = getSampleStyleSheet()
 
-    title_style = ParagraphStyle('Title', fontSize=20, alignment=1, spaceAfter=10)
+    # ==========================================
+    # 1. CABECERA: LOGO Y DATOS DE LA EMPRESA
+    # ==========================================
+    logo_element = ""
+    if perfil.logo:
+        try:
+            img = Image(perfil.logo.path)
+            # Redimensionamos el logo para que no ocupe toda la hoja (máx 25mm de alto)
+            aspect = img.imageWidth / img.imageHeight
+            img.drawHeight = 20 * mm
+            img.drawWidth = img.drawHeight * aspect
+            logo_element = img
+        except Exception:
+            logo_element = "" # Si falla la carga (ej: archivo borrado), no mostramos nada
+
+    emisor_info = f"""
+    <font size="14"><b>{perfil.nombre_empresa or request.user.username}</b></font><br/><br/>
+    <b>Condición IVA:</b> {perfil.condicion_iva or '-'}<br/>
+    <b>CUIT:</b> {perfil.cuit_empresa or '-'}<br/>
+    <b>Dirección:</b> {perfil.direccion_empresa or '-'}<br/>
+    <b>Tel:</b> {perfil.telefono_empresa or '-'} | <b>Email:</b> {perfil.email_empresa or '-'}
+    """
+
+    # Tabla de 2 columnas: [Logo] [Datos Emisor]
+    header_data = [[logo_element, Paragraph(emisor_info, styles['Normal'])]]
+    t_header = Table(header_data, colWidths=[40*mm, 120*mm])
+    t_header.setStyle(TableStyle([
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('ALIGN', (1, 0), (1, 0), 'RIGHT'), # Alineamos los datos a la derecha
+    ]))
+    elements.append(t_header)
+    elements.append(Spacer(1, 15))
+    
+    # Línea divisoria
+    elements.append(Paragraph("<hr/>", styles['Normal']))
+    elements.append(Spacer(1, 15))
+
+    # ==========================================
+    # 2. TÍTULO Y FECHA
+    # ==========================================
+    title_style = ParagraphStyle('Title', fontSize=18, alignment=1, spaceAfter=10, textColor=colors.HexColor('#3b82f6'))
     elements.append(Paragraph("COMPROBANTE DE PAGO", title_style))
     elements.append(Spacer(1, 10))
-
-    elements.append(Paragraph(f"<b>Emisor:</b> {request.user.username}", styles['Normal']))
     elements.append(Paragraph(f"<b>Fecha de emisión:</b> {hoy_local().strftime('%d/%m/%Y')}", styles['Normal']))
     elements.append(Spacer(1, 15))
 
+    # ==========================================
+    # 3. DATOS DEL CLIENTE
+    # ==========================================
     elements.append(Paragraph("<b>DATOS DEL CLIENTE</b>", styles['Heading2']))
     
     data_cliente = [
@@ -805,9 +882,11 @@ def generar_comprobante_pdf(request, pk):
     elements.append(t_cliente)
     elements.append(Spacer(1, 15))
 
+    # ==========================================
+    # 4. DETALLE DEL PAGO
+    # ==========================================
     elements.append(Paragraph("<b>DETALLE DEL PAGO</b>", styles['Heading2']))
     
-    # Si es futuro, lo mostramos como Programado
     estado_display = cobro.get_estado_display()
     if cobro.estado in ['pendiente', 'parcial'] and cobro.fecha_vencimiento and cobro.fecha_vencimiento > hoy_local():
         estado_display = 'Programado'
@@ -839,6 +918,9 @@ def generar_comprobante_pdf(request, pk):
     elements.append(t_pago)
     elements.append(Spacer(1, 20))
 
+    # ==========================================
+    # 5. OBSERVACIONES Y FIRMA
+    # ==========================================
     if cobro.observaciones:
         elements.append(Paragraph("<b>Observaciones:</b>", styles['Normal']))
         elements.append(Paragraph(cobro.observaciones, styles['Normal']))
@@ -983,6 +1065,8 @@ def exportar_balance_pdf(request, año, mes):
     elements = []
     styles = getSampleStyleSheet()
 
+    elements.extend(get_pdf_header(request, styles))
+
     elements.append(Paragraph(f"BALANCE MENSUAL - {periodo}", styles['Title']))
     elements.append(Paragraph(f"<b>Fecha de emisión:</b> {hoy.strftime('%d/%m/%Y')}", styles['Normal']))
     elements.append(Spacer(1, 15))
@@ -1060,7 +1144,6 @@ def ajustar_precio_desde(request, pk):
 
 
 # ============ GASTOS ============
-
 @login_required
 def lista_gastos(request):
     actualizar_estados(request)
@@ -1071,7 +1154,13 @@ def lista_gastos(request):
     estado = request.GET.get('estado', '')
     buscar = request.GET.get('buscar', '')
 
-    gastos = Gasto.objects.filter(usuario=request.user)
+    gastos_base = Gasto.objects.filter(usuario=request.user)
+
+    # Años disponibles (dinámico)
+    años_qs = gastos_base.dates('fecha', 'year')
+    años_disponibles = sorted({d.year for d in años_qs} | {hoy.year})
+
+    gastos = gastos_base
 
     if mes:
         mes = int(mes)
@@ -1097,15 +1186,41 @@ def lista_gastos(request):
             Q(categoria__nombre__icontains=buscar)
         )
 
-    gastos = gastos.select_related('categoria').order_by(
-        'estado', 'fecha_vencimiento', 'fecha'
+    # FIX: ordenar por estado (vencido > pendiente > pagado > cancelado) en vez de alfabético
+    from django.db.models import Case, When, IntegerField
+    orden_estados = Case(
+        When(estado='vencido', then=0),
+        When(estado='pendiente', then=1),
+        When(estado='pagado', then=2),
+        When(estado='cancelado', then=3),
+        default=4,
+        output_field=IntegerField()
+    )
+    gastos = gastos.annotate(orden_estado=orden_estados).select_related('categoria').order_by(
+        'orden_estado', 'fecha_vencimiento', 'fecha'
     )
 
+    paginator = Paginator(gastos, 10)
+    page_number = request.GET.get('page')
+    page_obj = paginator.get_page(page_number)
+
+    totales = gastos.aggregate(
+        total=Sum('monto'),
+        pagado=Sum('monto', filter=Q(estado='pagado')),
+        pendiente=Sum('monto', filter=Q(estado__in=['pendiente', 'vencido'])),
+    )
+
+    # Querystring sin 'page' para preservar filtros en la paginación
+    params = request.GET.copy()
+    params.pop('page', None)
+
     context = {
-        'gastos': gastos,
+        'gastos': page_obj,
+        'totales': totales,
         'nombre_mes': MESES_ES[int(mes)] if mes else '',
         'meses': [(i, MESES_ES[i]) for i in range(1, 13)],
-        'años': range(2024, hoy.year + 2),
+        'años': años_disponibles,
+        'querystring': params.urlencode(),
         'filtros': {
             'mes': int(mes) if mes else '',
             'año': int(año) if año else '',
@@ -1122,116 +1237,80 @@ def asegurar_categorias_gasto(user):
     crear_categorias_default(user)
     return Categoria.objects.filter(usuario=user, activo=True, tipo='gasto')
 
+# ============ GASTOS ============
 
 @login_required
 def crear_gasto(request):
     if request.method == 'POST':
         try:
-            monto = request.POST.get('monto') or None
-            monto = float(monto) if monto else None
-            meses_a_generar = int(request.POST.get('meses_a_generar', 1) or 1)
-            es_recurrente = request.POST.get('es_recurrente') == 'on'
-            pago_automatico = request.POST.get('pago_automatico') == 'on'
-            periodicidad = request.POST.get('periodicidad', 'mensual')
-
             fecha_str = request.POST.get('fecha')
             fecha = datetime.strptime(fecha_str, '%Y-%m-%d').date() if fecha_str else hoy_local()
-
             vencimiento_str = request.POST.get('fecha_vencimiento')
-            fecha_vencimiento = (
-                datetime.strptime(vencimiento_str, '%Y-%m-%d').date()
-                if vencimiento_str else None
-            )
+            fecha_vencimiento = datetime.strptime(vencimiento_str, '%Y-%m-%d').date() if vencimiento_str else None
 
-            gasto_base = Gasto.objects.create(
-                usuario=request.user,
-                categoria_id=request.POST.get('categoria'),
-                nombre=request.POST.get('nombre'),
-                monto=monto,
-                fecha=fecha,
-                fecha_vencimiento=fecha_vencimiento,
-                forma_pago=request.POST.get('forma_pago', 'efectivo'),
-                estado='pendiente',
-                es_recurrente=es_recurrente,
-                pago_automatico=pago_automatico,
-                periodicidad=periodicidad,
-                tipo_gasto=request.POST.get('tipo_gasto', 'fijo'),
-                observaciones=request.POST.get('observaciones', ''),
-                meses_a_generar=meses_a_generar,
-            )
-            
-            # Guardar los ítems (si vienen del formulario)
+            if fecha_vencimiento and fecha_vencimiento < hoy_local():
+                messages.error(request, '❌ La fecha de vencimiento no puede ser en el pasado.')
+                raise Exception("Fecha pasada")
+
             descripciones = request.POST.getlist('item_descripcion[]')
             cantidades = request.POST.getlist('item_cantidad[]')
             precios = request.POST.getlist('item_precio[]')
             
+            items_validos = []
+            total_calculado = Decimal('0.00')
+            
             for i in range(len(descripciones)):
-                if descripciones[i] and precios[i]: # Solo guarda si hay datos
-                    ItemGasto.objects.create(
-                        gasto=gasto_base,
-                        descripcion=descripciones[i],
-                        cantidad=Decimal(cantidades[i] or 1),
-                        precio_unitario=Decimal(precios[i])
-                    )
+                if descripciones[i] and precios[i]:
+                    cant = Decimal(cantidades[i] or 1)
+                    prec = Decimal(precios[i])
+                    items_validos.append({'descripcion': descripciones[i], 'cantidad': cant, 'precio_unitario': prec})
+                    total_calculado += (cant * prec)
+
+            monto_manual = request.POST.get('monto')
+            monto_final = total_calculado if items_validos else (Decimal(monto_manual) if monto_manual else Decimal('0.00'))
+
+            gasto_base = Gasto.objects.create(
+                usuario=request.user, categoria_id=request.POST.get('categoria'), nombre=request.POST.get('nombre'),
+                monto=monto_final, fecha=fecha, fecha_vencimiento=fecha_vencimiento,
+                forma_pago=request.POST.get('forma_pago', 'efectivo'), estado='pendiente',
+                es_recurrente=request.POST.get('es_recurrente') == 'on', pago_automatico=request.POST.get('pago_automatico') == 'on',
+                periodicidad=request.POST.get('periodicidad', 'mensual'), tipo_gasto=request.POST.get('tipo_gasto', 'fijo'),
+                observaciones=request.POST.get('observaciones', ''), meses_a_generar=int(request.POST.get('meses_a_generar', 1) or 1),
+            )
+            
+            for item in items_validos:
+                ItemGasto.objects.create(gasto=gasto_base, **item)
 
             if request.FILES.get('comprobante'):
                 gasto_base.comprobante = request.FILES['comprobante']
                 gasto_base.save()
 
-            gastos_creados = 1
-            if es_recurrente and meses_a_generar > 1 and fecha_vencimiento:
+            if gasto_base.es_recurrente and gasto_base.meses_a_generar > 1 and fecha_vencimiento:
                 fecha_actual = fecha_vencimiento
-
-                for i in range(1, meses_a_generar):
-                    if periodicidad == 'mensual':
-                        fecha_actual = fecha_actual + relativedelta(months=1)
-                    elif periodicidad == 'bimestral':
-                        fecha_actual = fecha_actual + relativedelta(months=2)
-                    elif periodicidad == 'trimestral':
-                        fecha_actual = fecha_actual + relativedelta(months=3)
-                    elif periodicidad == 'semestral':
-                        fecha_actual = fecha_actual + relativedelta(months=6)
-                    elif periodicidad == 'anual':
-                        fecha_actual = fecha_actual + relativedelta(years=1)
-                    else:
-                        fecha_actual = fecha_actual + relativedelta(months=1)
+                for i in range(1, gasto_base.meses_a_generar):
+                    if gasto_base.periodicidad == 'mensual': fecha_actual += relativedelta(months=1)
+                    elif gasto_base.periodicidad == 'bimestral': fecha_actual += relativedelta(months=2)
+                    elif gasto_base.periodicidad == 'trimestral': fecha_actual += relativedelta(months=3)
+                    elif gasto_base.periodicidad == 'semestral': fecha_actual += relativedelta(months=6)
+                    elif gasto_base.periodicidad == 'anual': fecha_actual += relativedelta(years=1)
+                    else: fecha_actual += relativedelta(months=1)
 
                     Gasto.objects.create(
-                        usuario=request.user,
-                        categoria=gasto_base.categoria,
-                        nombre=gasto_base.nombre,
-                        monto=monto,
-                        fecha=fecha_actual,
-                        fecha_vencimiento=fecha_actual,
-                        forma_pago=gasto_base.forma_pago,
-                        estado='pendiente',
-                        es_recurrente=True,
-                        pago_automatico=pago_automatico,
-                        periodicidad=periodicidad,
-                        tipo_gasto=gasto_base.tipo_gasto,
-                        meses_a_generar=1,
-                        observaciones=f'Generado auto - Mes {i+1}/{meses_a_generar}'
+                        usuario=request.user, categoria=gasto_base.categoria, nombre=gasto_base.nombre, monto=monto_final,
+                        fecha=fecha_actual, fecha_vencimiento=fecha_actual, forma_pago=gasto_base.forma_pago, estado='pendiente',
+                        es_recurrente=True, pago_automatico=gasto_base.pago_automatico, periodicidad=gasto_base.periodicidad,
+                        tipo_gasto=gasto_base.tipo_gasto, meses_a_generar=1, observaciones=f'Generado auto - Mes {i+1}/{gasto_base.meses_a_generar}'
                     )
-                    gastos_creados += 1
 
-            messages.success(request, f'✅ {gastos_creados} gasto(s) creado(s)')
+            messages.success(request, '✅ Gasto(s) creado(s) exitosamente.')
             return redirect('lista_gastos')
 
         except Exception as e:
-            messages.error(request, f'❌ Error: {str(e)}')
+            if str(e) != "Fecha pasada":
+                messages.error(request, f'❌ Error: {str(e)}')
 
     categorias = asegurar_categorias_gasto(request.user)
     return render(request, 'finances/form_gasto.html', {'categorias': categorias})
-
-
-@login_required
-def pagar_gasto(request, pk):
-    gasto = get_object_or_404(Gasto, pk=pk, usuario=request.user)
-    gasto.estado = 'pagado'
-    gasto.fecha_pago = hoy_local()
-    gasto.save()
-    messages.success(request, f'✅ Gasto pagado: {gasto.nombre}')
-    return redirect('dashboard')
 
 
 @login_required
@@ -1239,29 +1318,74 @@ def editar_gasto(request, pk):
     gasto = get_object_or_404(Gasto, pk=pk, usuario=request.user)
 
     if request.method == 'POST':
-        gasto.categoria_id = request.POST.get('categoria')
-        gasto.nombre = request.POST.get('nombre')
-        gasto.descripcion = request.POST.get('descripcion', '')
-        gasto.monto = request.POST.get('monto') or None
-        gasto.tipo_gasto = request.POST.get('tipo_gasto', 'fijo')
-        gasto.fecha = request.POST.get('fecha') or hoy_local()
-        gasto.fecha_vencimiento = request.POST.get('fecha_vencimiento') or None
-        gasto.forma_pago = request.POST.get('forma_pago', 'efectivo')
-        gasto.estado = request.POST.get('estado', 'pendiente')
-        gasto.es_recurrente = request.POST.get('es_recurrente') == 'on'
-        gasto.pago_automatico = request.POST.get('pago_automatico') == 'on'
-        gasto.periodicidad = request.POST.get('periodicidad', 'unico')
-        gasto.observaciones = request.POST.get('observaciones', '')
+        try:
+            descripciones = request.POST.getlist('item_descripcion[]')
+            cantidades = request.POST.getlist('item_cantidad[]')
+            precios = request.POST.getlist('item_precio[]')
+            
+            gasto.items.all().delete()
+            items_validos = []
+            total_calculado = Decimal('0.00')
+            
+            for i in range(len(descripciones)):
+                if descripciones[i] and precios[i]:
+                    cant = Decimal(cantidades[i] or 1)
+                    prec = Decimal(precios[i])
+                    items_validos.append({'descripcion': descripciones[i], 'cantidad': cant, 'precio_unitario': prec})
+                    total_calculado += (cant * prec)
 
-        if request.FILES.get('comprobante'):
-            gasto.comprobante = request.FILES['comprobante']
+            monto_manual = request.POST.get('monto')
+            if items_validos:
+                gasto.monto = total_calculado
+            elif monto_manual:
+                gasto.monto = Decimal(monto_manual)
 
-        gasto.save()
-        messages.success(request, '✅ Gasto actualizado')
-        return redirect('lista_gastos')
+            gasto.categoria_id = request.POST.get('categoria')
+            gasto.nombre = request.POST.get('nombre')
+            gasto.descripcion = request.POST.get('descripcion', '')
+            gasto.tipo_gasto = request.POST.get('tipo_gasto', 'fijo')
+            gasto.fecha = request.POST.get('fecha') or hoy_local()
+            gasto.fecha_vencimiento = request.POST.get('fecha_vencimiento') or None
+            gasto.forma_pago = request.POST.get('forma_pago', 'efectivo')
+            gasto.estado = request.POST.get('estado', 'pendiente')
+            gasto.es_recurrente = request.POST.get('es_recurrente') == 'on'
+            gasto.pago_automatico = request.POST.get('pago_automatico') == 'on'
+            gasto.periodicidad = request.POST.get('periodicidad', 'unico')
+            gasto.observaciones = request.POST.get('observaciones', '')
+
+            if request.FILES.get('comprobante'):
+                gasto.comprobante = request.FILES['comprobante']
+            gasto.save()
+
+            for item in items_validos:
+                ItemGasto.objects.create(gasto=gasto, **item)
+
+            messages.success(request, '✅ Gasto actualizado.')
+            return redirect('lista_gastos')
+        except Exception as e:
+            messages.error(request, f'❌ Error: {str(e)}')
 
     categorias = asegurar_categorias_gasto(request.user)
     return render(request, 'finances/form_gasto.html', {'gasto': gasto, 'categorias': categorias})
+
+@login_required
+def pagar_gasto(request, pk):
+    from urllib.parse import urlparse
+    gasto = get_object_or_404(Gasto, pk=pk, usuario=request.user)
+
+    if gasto.estado == 'pagado':
+        messages.info(request, f'ℹ️ El gasto "{gasto.nombre}" ya estaba marcado como pagado.')
+    else:
+        gasto.estado = 'pagado'
+        gasto.fecha_pago = hoy_local()
+        gasto.save()
+        messages.success(request, f'✅ Gasto pagado: {gasto.nombre}')
+
+    # FIX: volver a la página de origen (lista o dashboard), no siempre al dashboard
+    referer = request.META.get('HTTP_REFERER', '')
+    if referer and urlparse(referer).netloc == request.get_host():
+        return redirect(referer)
+    return redirect('lista_gastos')
 
 
 @login_required
@@ -1500,8 +1624,12 @@ def lista_clientes(request):
 
     clientes = clientes.order_by('nombre')
 
+    paginator = Paginator(clientes, 20) 
+    page_number = request.GET.get('page')
+    page_obj = paginator.get_page(page_number)
+
     return render(request, 'finances/lista_clientes.html', {
-        'clientes': clientes,
+        'clientes': page_obj,
         'buscar': buscar,
     })
 
@@ -1617,17 +1745,22 @@ def editar_cliente(request, pk):
 
 # ============ OTROS ============
 
+from webpush.models import PushInformation # <-- Agregar este import arriba
+
 @login_required
 def notificaciones_lista(request):
-    # FIX: Filtramos para que SOLO traiga las que NO fueron leídas
     notificaciones = Notificacion.objects.filter(
         _filtro_notif_usuario(request.user),
         leida=False
     ).order_by('-fecha_creacion')
 
+    # NUEVO: Verificamos si el usuario tiene dispositivos suscritos
+    tiene_suscripcion = PushInformation.objects.filter(user=request.user).exists()
+
     context = {
         'notificaciones': notificaciones,
         'total_no_leidas': notificaciones.count(),
+        'push_activo': tiene_suscripcion, # <-- Lo pasamos al HTML
     }
     return render(request, 'finances/notificaciones.html', context)
 
@@ -1662,6 +1795,58 @@ def marcar_todas_leidas(request):
     messages.success(request, '✅ Todas las notificaciones marcadas como leídas')
     return redirect('notificaciones')
 
+# ============ GESTIÓN DE CATEGORÍAS ============
+
+@login_required
+def lista_categorias(request):
+    categorias = Categoria.objects.filter(usuario=request.user).order_by('tipo', 'nombre')
+    return render(request, 'finances/lista_categorias.html', {'categorias': categorias})
+
+@login_required
+def crear_categoria(request):
+    if request.method == 'POST':
+        nombre = request.POST.get('nombre')
+        tipo = request.POST.get('tipo', 'gasto')
+        icono = request.POST.get('icono', '📦')
+        color = request.POST.get('color', '#3498db')
+        
+        try:
+            Categoria.objects.create(
+                usuario=request.user, nombre=nombre, tipo=tipo, icono=icono, color=color
+            )
+            messages.success(request, f'✅ Categoría "{nombre}" creada.')
+            return redirect('lista_categorias')
+        except Exception as e:
+            messages.error(request, '❌ Error al crear la categoría.')
+            
+    return render(request, 'finances/form_categoria.html')
+
+@login_required
+def editar_categoria(request, pk):
+    categoria = get_object_or_404(Categoria, pk=pk, usuario=request.user)
+    
+    if request.method == 'POST':
+        categoria.nombre = request.POST.get('nombre')
+        categoria.tipo = request.POST.get('tipo')
+        categoria.icono = request.POST.get('icono')
+        categoria.color = request.POST.get('color')
+        categoria.save()
+        messages.success(request, '✅ Categoría actualizada.')
+        return redirect('lista_categorias')
+        
+    return render(request, 'finances/form_categoria.html', {'categoria': categoria})
+
+@login_required
+def eliminar_categoria(request, pk):
+    categoria = get_object_or_404(Categoria, pk=pk, usuario=request.user)
+    if request.method == 'POST':
+        try:
+            categoria.delete()
+            messages.success(request, '🗑️ Categoría eliminada.')
+        except Exception:
+            messages.error(request, '❌ No se puede eliminar porque tiene gastos asociados.')
+        return redirect('lista_categorias')
+    return render(request, 'finances/confirmar_eliminar_categoria.html', {'categoria': categoria})
 
 @login_required
 def exportar_cobros_excel(request):
@@ -1784,6 +1969,8 @@ def exportar_cobros_pdf(request):
     elements = []
     styles = getSampleStyleSheet()
 
+    elements.extend(get_pdf_header(request, styles))
+
     elements.append(Paragraph("LISTADO DE COBROS", styles['Title']))
     elements.append(Paragraph(f"<b>Período:</b> {periodo}", styles['Normal']))
     elements.append(Paragraph(f"<b>Fecha de emisión del reporte:</b> {hoy.strftime('%d/%m/%Y')}", styles['Normal']))
@@ -1890,7 +2077,6 @@ def exportar_gastos_excel(request):
     response['Content-Disposition'] = f'attachment; filename="Gastos_{periodo.replace(" ", "_")}.xlsx"'
     return response
 
-
 @login_required
 def exportar_gastos_pdf(request):
     hoy = hoy_local()
@@ -1910,13 +2096,21 @@ def exportar_gastos_pdf(request):
         mes = int(mes)
         if año:
             año = int(año)
-            gastos = gastos.filter(Q(fecha_vencimiento__month=mes, fecha_vencimiento__year=año) | Q(fecha_vencimiento__isnull=True, fecha__month=mes, fecha__year=año))
+            gastos = gastos.filter(
+                Q(fecha_vencimiento__month=mes, fecha_vencimiento__year=año) |
+                Q(fecha_vencimiento__isnull=True, fecha__month=mes, fecha__year=año)
+            )
     elif año:
         año = int(año)
-        gastos = gastos.filter(Q(fecha_vencimiento__year=año) | Q(fecha_vencimiento__isnull=True, fecha__year=año))
+        gastos = gastos.filter(
+            Q(fecha_vencimiento__year=año) |
+            Q(fecha_vencimiento__isnull=True, fecha__year=año)
+        )
 
-    if estado: gastos = gastos.filter(estado=estado)
-    if buscar: gastos = gastos.filter(Q(nombre__icontains=buscar) | Q(categoria__nombre__icontains=buscar))
+    if estado:
+        gastos = gastos.filter(estado=estado)
+    if buscar:
+        gastos = gastos.filter(Q(nombre__icontains=buscar) | Q(categoria__nombre__icontains=buscar))
 
     gastos = gastos.select_related('categoria').order_by('fecha_vencimiento', 'fecha')
 
@@ -1927,24 +2121,32 @@ def exportar_gastos_pdf(request):
     elements = []
     styles = getSampleStyleSheet()
 
+    elements.extend(get_pdf_header(request, styles))
+
     elements.append(Paragraph("LISTADO DE GASTOS", styles['Title']))
     elements.append(Paragraph(f"<b>Período:</b> {periodo}", styles['Normal']))
     elements.append(Paragraph(f"<b>Fecha de emisión del reporte:</b> {hoy.strftime('%d/%m/%Y')}", styles['Normal']))
     elements.append(Spacer(1, 15))
 
-    data = [['Fecha', 'Concepto', 'Categoría', 'Monto', 'Pago', 'Estado']]
+    data = [['Vence', 'Concepto', 'Categoría', 'Monto', 'Forma Pago', 'Estado']]
     total_gastos = 0
 
     for g in gastos:
         fecha = g.fecha_vencimiento.strftime('%d/%m/%Y') if g.fecha_vencimiento else g.fecha.strftime('%d/%m/%Y')
         monto = float(g.monto) if g.monto else 0
         total_gastos += monto
+        data.append([
+            fecha,
+            Paragraph(g.nombre, styles['Normal']),
+            g.categoria.nombre,
+            f'${monto:,.2f}' if g.monto else 'S/M',
+            g.get_forma_pago_display(),
+            g.get_estado_display()
+        ])
 
-        data.append([fecha, Paragraph(g.nombre, styles['Normal']), Paragraph(g.categoria.nombre, styles['Normal']), f'${monto:,.2f}', g.get_forma_pago_display(), g.get_estado_display()])
+    data.append(['', 'TOTAL:', '', f'${total_gastos:,.2f}', '', ''])
 
-    data.append(['', '', 'TOTAL:', f'${total_gastos:,.2f}', '', ''])
-
-    t = Table(data, colWidths=[65, 150, 90, 70, 70, 60])
+    t = Table(data, colWidths=[55, 140, 80, 65, 65, 55])
     t.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#ef4444')),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
@@ -1953,13 +2155,14 @@ def exportar_gastos_pdf(request):
         ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
         ('ALIGN', (3, 0), (3, -1), 'RIGHT'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#f8f9fa')),
         ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
     ]))
     elements.append(t)
+
     doc.build(elements)
     return response
-
 
 @login_required
 def vencidos_impagos(request):
@@ -2034,3 +2237,36 @@ def api_eventos_calendario(request):
             })
 
     return JsonResponse(eventos, safe=False)
+
+
+from webpush.models import PushInformation
+from django.views.decorators.http import require_POST
+
+@login_required
+@require_POST
+def desactivar_push(request):
+    # Borra la suscripción del usuario actual
+    PushInformation.objects.filter(user=request.user).delete()
+    return JsonResponse({'status': 'success'})
+
+@login_required
+def editar_perfil(request):
+    perfil, created = Perfil.objects.get_or_create(usuario=request.user)
+    
+    if request.method == 'POST':
+        perfil.nombre_empresa = request.POST.get('nombre_empresa', '')
+        perfil.cuit_empresa = request.POST.get('cuit_empresa', '')
+        perfil.telefono_empresa = request.POST.get('telefono_empresa', '')
+        perfil.email_empresa = request.POST.get('email_empresa', '')
+        perfil.direccion_empresa = request.POST.get('direccion_empresa', '')
+        perfil.sitio_web = request.POST.get('sitio_web', '')
+        perfil.condicion_iva = request.POST.get('condicion_iva', '')
+        
+        if request.FILES.get('logo'):
+            perfil.logo = request.FILES['logo']
+            
+        perfil.save()
+        messages.success(request, '✅ Datos de la empresa actualizados.')
+        return redirect('editar_perfil')
+        
+    return render(request, 'finances/perfil_empresa.html', {'perfil': perfil})    
