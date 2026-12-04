@@ -178,7 +178,7 @@ def dashboard(request):
     ultimos_cobros = Cobro.objects.filter(
         usuario=request.user
     ).select_related('cliente').order_by('-actualizado')[:5]
-
+ 
     # ----- GASTOS -----
     gastos_mes = Gasto.objects.filter(
         usuario=request.user,
@@ -193,13 +193,15 @@ def dashboard(request):
         fecha__month=mes_actual,
         monto__isnull=False
     ).values('categoria__nombre', 'categoria__color').annotate(
-        total=Sum('monto')
+        total=Sum('monto'),
+        pendiente=Sum('monto', filter=Q(estado__in=['pendiente', 'vencido']))
     ).order_by('-total')
 
     categorias_gastos_json = json.dumps([
         {'nombre': c['categoria__nombre'],
-         'color': c['categoria__color'],
-         'total': float(c['total'])}
+        'color': c['categoria__color'],
+        'total': float(c['total']),
+        'pendiente': float(c['pendiente'] or 0)} 
         for c in gastos_categoria
     ])
 
